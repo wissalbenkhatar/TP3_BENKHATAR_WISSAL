@@ -2,3 +2,6 @@ target/
 .settings/
 .classpath
 .project
+
+# Identifiants BD (ne pas pousser)
+src/main/resources/db.properties

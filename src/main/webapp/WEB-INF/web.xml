@@ -6,4 +6,10 @@
          version="6.0">
 
   <display-name>Mon Application</display-name>
+
+  <!-- Toute erreur d'accès aux données non gérée → page d'erreur dédiée -->
+  <error-page>
+    <exception-type>com.example.dao.DonneesException</exception-type>
+    <location>/WEB-INF/views/erreur-bd.jsp</location>
+  </error-page>
 </web-app>
