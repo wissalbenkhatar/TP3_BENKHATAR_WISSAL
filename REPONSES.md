@@ -81,3 +81,56 @@ Chaque instruction est validée immédiatement (autocommit). L'`UPDATE` est déj
 ## Question 4 : Pourquoi recopier le prix unitaire dans la table `vente` plutôt que de le relire dans `produit` au moment d'afficher une vente ?
 
 Le prix d'un produit peut changer avec le temps. La table `vente` est un **historique** : elle doit garder le prix payé **au moment de la vente**. Si on relisait le prix dans `produit`, une modification du prix changerait aussi les ventes passées : les totaux et l'historique deviendraient faux (par exemple une vente à 9500 DH s'afficherait à un autre prix). Si le produit est modifié, la vente reste exacte. Recopier le prix, c'est garder une **photo** des données au moment de la transaction, ce qui est nécessaire pour la comptabilité et pour l'intégrité de l'historique.
+
+
+# TP5 : Couche métier avec EJB
+
+## Question 1 : Que se passerait-il si `ProduitServlet` faisait `new CatalogueService()` au lieu d'utiliser `@EJB` ?
+
+Un EJB doit toujours être obtenu **auprès du conteneur** (par `@EJB` ou par JNDI). Avec `new CatalogueService()`, on crée un simple objet Java ordinaire, que le conteneur ne connaît pas. Il ne bénéficie d'aucun de ses services :
+
+- **Pas d'injection** : les champs `@Inject private ProduitDao produitDao` et `@Inject private VenteDao venteDao` restent à `null`. Dès le premier appel à `lister(...)`, on obtient une `NullPointerException`.
+- **Pas de transaction déclarative** : `@Stateless` et `@TransactionAttribute` ne sont interprétés que par le **proxy** que le conteneur place devant le bean. Sans proxy, aucune transaction JTA n'est démarrée, ni validée, ni annulée. Chaque appel de DAO se retrouverait en auto-commit sur sa propre connexion.
+- **Pas de gestion du cycle de vie** : le conteneur ne gère ni le pool d'instances, ni la sécurité, ni la concurrence, ni les exceptions système.
+
+Avec `@EJB`, la servlet reçoit une **référence (un proxy)** vers un bean géré. Chaque appel passe par le conteneur, qui injecte les dépendances et ouvre la transaction. C'est ce qui permet à la couche service de fonctionner.
+
+## Question 2 : Comparez `VenteDaoJdbc.vendre` du TP 4 et `VenteService.vendre`. Où sont passés `commit` et `rollback` ? Les deux DAO ouvrent chacun leur propre connexion : pourquoi sont-ils pourtant dans la même transaction ?
+
+**Où sont passés `commit` et `rollback` :** dans le TP 4, la méthode gérait tout à la main : `setAutoCommit(false)`, puis `commit()` si tout allait bien, et `rollback()` dans le `catch`, avec une seule connexion. Dans `VenteService.vendre`, il n'y a plus **aucune** ligne de ce genre. Le conteneur le fait à notre place, à travers le comportement par défaut d'un EJB, `TransactionAttribute.REQUIRED` :
+
+- à l'entrée de `vendre`, il **démarre** une transaction JTA ;
+- à la sortie normale de la méthode, il fait le **commit** ;
+- si une exception qui annule la transaction sort de la méthode (`StockInsuffisantException`, qui hérite de `RegleMetierException` annotée `@ApplicationException(rollback = true)`, ou toute exception système), il fait le **rollback**.
+
+Le code métier se limite à la règle : « diminuer le stock, sinon lever `StockInsuffisantException`, puis enregistrer la vente ».
+
+**Pourquoi les deux DAO sont dans la même transaction :** la `DataSource` `jdbc/boutique` est déclarée avec `JtaManaged = true`, donc elle est **gérée par le serveur** et connaît les transactions JTA. Quand un DAO appelle `dataSource.getConnection()` pendant une transaction en cours, le conteneur ne renvoie pas une connexion indépendante : il fournit une connexion **associée à la transaction courante** du thread. Les deux DAO (`ProduitDaoJdbc.diminuerStock` et `VenteDaoJdbc.enregistrer`) travaillent donc dans la même transaction, même si chacun appelle `getConnection()`. Le `close()` du try-with-resources ne valide rien : il rend seulement la connexion au conteneur, et c'est le commit de la transaction JTA qui valide les deux écritures ensemble.
+
+Avec `DriverManager` (TP 4), chaque `getConnection()` créait une connexion physique indépendante, hors de portée du conteneur. C'est pourquoi la `DataSource` doit venir du serveur.
+
+## Question 3 : Retirez temporairement `@ApplicationException` de `RegleMetierException` puis tentez une vente impossible. Quelle exception la servlet reçoit-elle ? Que se passerait-il si `StockInsuffisantException` était une exception vérifiée (`extends Exception`) non annotée, au moment de commander un panier de plusieurs produits ?
+
+**Sans `@ApplicationException` :** `RegleMetierException` est une `RuntimeException` sans annotation, donc le conteneur la traite comme une **exception système**. Il fait un rollback, **détruit l'instance** du bean et ne transmet pas l'exception telle quelle : il l'**enveloppe dans une `jakarta.ejb.EJBException`** (l'exception d'origine est dans la cause). La servlet reçoit donc une `EJBException`. Son `catch (RegleMetierException e)` ne l'attrape plus, ce qui donne une erreur 500 au lieu du message « stock insuffisant ». On voit que `@ApplicationException` sert à dire au conteneur : « ceci est une erreur métier, transmets-la telle quelle au client, et annule (`rollback = true`) la transaction ».
+
+**Avec une exception vérifiée non annotée :** par défaut, une exception **vérifiée** est une *application exception* qui **ne provoque pas de rollback**. Dans la commande d'un panier de plusieurs produits :
+
+1. `commander()` ouvre la transaction et `vendre` réussit pour le premier produit (stock diminué, ligne `vente` insérée) ;
+2. `vendre` échoue pour le deuxième produit et lève l'exception vérifiée ;
+3. l'exception remonte au client **sans marquer la transaction comme annulée** ;
+4. la transaction est **validée** (commit) avec le premier produit seulement.
+
+On obtient donc une **commande partielle** : le premier produit est vendu et le stock diminué, alors que la commande est refusée. Le test 8 (« aucun stock modifié ») échouerait. Pour corriger, il faut soit étendre `RuntimeException`, soit annoter l'exception avec `@ApplicationException(rollback = true)`, comme c'est le cas ici.
+
+## Question 4 : Pourquoi ne pas injecter `PanierService` avec `@EJB` dans un champ de `PanierServlet` ? Vérifiez-le avec deux navigateurs différents.
+
+**Raison :** une servlet est un **singleton partagé par tous les utilisateurs**, et ses champs sont initialisés **une seule fois**. Un `@EJB private PanierService panier` dans la servlet donnerait donc **un seul panier `@Stateful` pour tout le monde**. Or un bean `@Stateful` est fait pour être associé à **un seul client** : chaque référence obtenue correspond à une instance dédiée.
+
+Conséquences d'une injection dans un champ :
+- tous les utilisateurs partagent le même panier, avec des ajouts mélangés et un total commun ;
+- des requêtes simultanées accèdent à la même instance, ce que le conteneur n'autorise pas en parallèle sur un bean stateful (risque de `ConcurrentAccessException`) ;
+- après une commande réussie, la méthode `@Remove` détruit l'instance. Tous les utilisateurs se retrouveraient alors avec une référence invalide (`NoSuchEJBException`).
+
+**La solution du TP :** faire une recherche JNDI (`java:module/PanierService`) **une seule fois par utilisateur**, puis ranger la référence dans la **session HTTP**. Chaque session obtient sa propre instance, et après une commande réussie on la retire de la session.
+
+**Vérification avec deux navigateurs :** avec l'injection dans un champ, un produit ajouté dans Chrome apparaît dans le panier de Firefox. Avec la version JNDI + session, chaque navigateur (donc chaque session) a son propre panier : c'est le test 9, « deux paniers indépendants ».

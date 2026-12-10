@@ -20,7 +20,7 @@
     <c:remove var="flashErreur" scope="session"/>
   </c:if>
 
-  <a href="${ctx}/produits?action=new">Ajouter un produit</a>
+  <a href="${ctx}/produits?action=new">Ajouter un produit</a> | <a href="${ctx}/panier">Voir mon panier</a>
   <form method="get" action="${ctx}/produits" style="margin:10px 0">
     <input type="text" name="q" placeholder="Rechercher par nom"
            value="<c:out value='${param.q}'/>">
@@ -58,6 +58,12 @@
             <input type="hidden" name="produitId" value="${p.id}">
             <input type="number" name="quantite" value="1" min="1" style="width:60px">
             <button type="submit">Vendre</button>
+          </form>
+          <form method="post" action="${ctx}/panier" style="display:inline">
+            <input type="hidden" name="action" value="ajouter">
+            <input type="hidden" name="produitId" value="${p.id}">
+            <input type="number" name="quantite" value="1" min="1" style="width:60px">
+            <button type="submit">Au panier</button>
           </form>
         </td>
         <td>

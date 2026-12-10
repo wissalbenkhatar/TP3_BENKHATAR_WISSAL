@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<resources>
+  <Resource id="jdbc/boutique" type="DataSource">
+    JdbcDriver = com.mysql.cj.jdbc.Driver
+    JdbcUrl = jdbc:mysql://localhost:3306/boutique?useUnicode=true&amp;characterEncoding=UTF-8&amp;serverTimezone=UTC
+    UserName = boutique
+    Password = boutique
+    JtaManaged = true
+  </Resource>
+</resources>
